@@ -1,6 +1,6 @@
 <?php
 
-/**
+/*
  * This file is part of the NzoFileDownloaderBundle package.
  *
  * (c) Ala Eddine Khefifi <alakfpro@gmail.com>
@@ -9,190 +9,264 @@
  * file that was distributed with this source code.
  */
 
+declare(strict_types=1);
+
 namespace Nzo\FileDownloaderBundle\FileDownloader;
 
+use Symfony\Component\Filesystem\Path;
+use Symfony\Component\HttpClient\HttpClient;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Symfony\Component\HttpFoundation\File\Exception\FileNotFoundException;
+use Symfony\Component\HttpFoundation\HeaderUtils;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Symfony\Component\Mime\MimeTypes;
+use Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface;
+use Symfony\Contracts\HttpClient\HttpClientInterface;
 
 class FileDownloader
 {
-    const PUBLIC_DIR = '/public/';
+    public const PUBLIC_DIR = '/public/';
 
-    private $path;
+    private readonly string $publicDir;
 
-    public function __construct(string $projectDir)
+    public function __construct(string $projectDir, private readonly ?HttpClientInterface $httpClient = null)
     {
-        $this->path = $projectDir.self::PUBLIC_DIR;
+        $this->publicDir = $projectDir . self::PUBLIC_DIR;
     }
 
-    public function readFile(string $path)
+    public function readFile(string $path): BinaryFileResponse
     {
-        $path = $this->getPath($path, false);
-
-        return $this->readFileHandler($path);
+        return $this->createFileResponse($path, false, HeaderUtils::DISPOSITION_INLINE);
     }
 
-    public function readFileFromAbsolutePath(string $path)
+    public function readFileFromAbsolutePath(string $path): BinaryFileResponse
     {
-        $path = $this->getPath($path, true);
-
-        return $this->readFileHandler($path);
+        return $this->createFileResponse($path, true, HeaderUtils::DISPOSITION_INLINE);
     }
 
-    public function downloadFile(string $path, ?string $newName = null)
+    public function downloadFile(string $path, ?string $newName = null): BinaryFileResponse
     {
-        $path = $this->getPath($path, false);
-
-        return $this->downloadFileHandler($path, $newName);
+        return $this->createFileResponse($path, false, HeaderUtils::DISPOSITION_ATTACHMENT, $newName);
     }
 
-    public function downloadFileFromAbsolutePath($path, $newName = null)
+    public function downloadFileFromAbsolutePath(string $path, ?string $newName = null): BinaryFileResponse
     {
-        $path = $this->getPath($path, true);
-
-        return $this->downloadFileHandler($path, $newName);
+        return $this->createFileResponse($path, true, HeaderUtils::DISPOSITION_ATTACHMENT, $newName);
     }
 
+    /**
+     * @param array<array-key, string|string[]> $headers
+     */
     public function downloadFileFromUrl(
         string $url,
         string $fullDistPathWithFileName,
         array $headers = [],
-        ?string $customUser = ''
+        ?string $customUser = '',
     ): bool {
+        if (!self::isHttpUrl($url) || !self::isLocalPath($fullDistPathWithFileName) || !Path::isAbsolute($fullDistPathWithFileName)) {
+            return false;
+        }
+
+        foreach ($headers as $name => $value) {
+            if (\is_int($name) && (!\is_string($value) || !str_contains($value, ':'))) {
+                return false;
+            }
+        }
+
+        $directory = @realpath(\dirname($fullDistPathWithFileName));
+        if (false === $directory || !is_dir($directory)) {
+            return false;
+        }
+
+        $response = $temporaryFile = $stream = null;
 
         try {
-            $userAgent = trim(
-                sprintf(
-                    'User-Agent: Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:15.0) Gecko/20100101 Firefox/15.0.1 %s',
-                    $customUser
-                )
-            );
+            $client = $this->httpClient ?? HttpClient::create();
+            if (null !== $customUser && '' !== $customUser) {
+                $client = $client->withOptions(['headers' => ['User-Agent' => $customUser]]);
+            }
 
-            $httpHeaders = array_merge([$userAgent], $headers);
+            $response = $client->request('GET', $url, ['headers' => $headers, 'max_redirects' => 0, 'buffer' => false]);
+            if (Response::HTTP_OK !== $response->getStatusCode()) {
+                return false;
+            }
 
-            $context = stream_context_create(
-                ['http' => ['header' => $httpHeaders]]
-            );
-            $response = file_put_contents($fullDistPathWithFileName, file_get_contents($url, false, $context));
+            $temporaryFile = @tempnam($directory, '.nzo-download-');
+            // PHP can fall back to the system temporary directory if this directory is not writable.
+            if (false === $temporaryFile || $directory !== \dirname($temporaryFile)) {
+                return false;
+            }
 
-            return $response !== false && $response !== 0;
-        } catch (\Exception $e) {
+            $stream = @fopen($temporaryFile, 'wb');
+            if (false === $stream) {
+                return false;
+            }
+
+            $completed = false;
+            foreach ($client->stream($response) as $chunk) {
+                $content = $chunk->getContent();
+                if (\strlen($content) !== @fwrite($stream, $content)) {
+                    return false;
+                }
+
+                $completed = $chunk->isLast();
+            }
+
+            // A decorator can yield a last chunk when canceling or report an error after it.
+            if (!$completed || $response->getInfo('canceled') || null !== $response->getInfo('error')) {
+                return false;
+            }
+
+            if (!@fflush($stream) || !@fclose($stream) || !@rename($temporaryFile, $fullDistPathWithFileName)) {
+                return false;
+            }
+
+            $temporaryFile = null;
+
+            return true;
+        } catch (TransportExceptionInterface|\InvalidArgumentException) {
             return false;
+        } finally {
+            $response?->cancel();
+            if (\is_resource($stream)) {
+                @fclose($stream);
+            }
+            if (\is_string($temporaryFile) && is_file($temporaryFile)) {
+                @unlink($temporaryFile);
+            }
         }
     }
 
     public function downloadFileFromUrlWithCurl(string $url, string $filePathDest): bool
     {
-        $fh = fopen($filePathDest, 'wb');
-        $ch = curl_init($url);
-        curl_setopt($ch, CURLOPT_FILE, $fh);
-        curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true); // this will follow redirects
-        curl_setopt(
-            $ch,
-            CURLOPT_USERAGENT,
-            'Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:15.0) Gecko/20100101 Firefox/15.0.1'
-        );
-        curl_exec($ch);
-        $responseCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
-        fclose($fh);
-
-        return 200 == $responseCode;
+        return $this->downloadFileFromUrl($url, $filePathDest);
     }
 
     public function getFileExtensionFromUrl(string $url): ?string
     {
-        try {
-            $mime = MimeTypes::getDefault();
-
-            $extension = pathinfo(parse_url($url, PHP_URL_PATH), PATHINFO_EXTENSION);
-            if (!empty($extension) && !empty($mime->getMimeTypes($extension))) {
-                return $extension;
-            }
-
-            $fileType = $this->getFileTypeWithoutDownload($url);
-            if (!$fileType) {
-                return null;
-            }
-
-            $extensions = $mime->getExtensions($fileType);
-
-            return !empty($extensions[0]) ? $extensions[0] : null;
-        } catch (\Exception $e) {
+        if (!self::isHttpUrl($url)) {
             return null;
         }
+
+        $mime = MimeTypes::getDefault();
+        $path = parse_url($url, \PHP_URL_PATH);
+        $extension = \is_string($path) ? strtolower(pathinfo($path, \PATHINFO_EXTENSION)) : '';
+        if ([] !== $mime->getMimeTypes($extension)) {
+            return $extension;
+        }
+
+        $type = $this->getFileTypeWithoutDownload($url);
+
+        return null === $type ? null : ($mime->getExtensions($type)[0] ?? null);
     }
 
-    public function downloadStreamedResponse(StreamedResponse $streamedResponse, string $fileName)
+    public function downloadStreamedResponse(StreamedResponse $streamedResponse, string $fileName): StreamedResponse
     {
-        if (empty($fileName)) {
-            throw new \Exception(sprintf('Not valid File name: %s', $fileName));
+        $streamedResponse->headers->set('Content-Disposition', self::makeDisposition(HeaderUtils::DISPOSITION_ATTACHMENT, $fileName));
+        $streamedResponse->headers->set('X-Content-Type-Options', 'nosniff');
+        if (!$streamedResponse->headers->has('Content-Type')) {
+            $streamedResponse->headers->set('Content-Type', 'application/octet-stream');
         }
-        $streamedResponse->setStatusCode(Response::HTTP_OK);
-        $streamedResponse->headers->set('Content-Type', 'application/force-download');
-        $streamedResponse->headers->set('Content-Disposition', 'attachment;filename="'.$fileName.'"');
 
         return $streamedResponse;
     }
 
     public function getFileTypeWithoutDownload(string $url): ?string
     {
-        $extension = get_headers($url, 1)['Content-Type'];
-        if (\is_array($extension)) {
-            $extension = end($extension);
+        if (!self::isHttpUrl($url)) {
+            return null;
         }
 
-        return $extension;
+        $response = null;
+
+        try {
+            $client = $this->httpClient ?? HttpClient::create();
+            $response = $client->request('HEAD', $url, ['max_redirects' => 0]);
+            $status = $response->getStatusCode();
+            if ($status < 200 || $status >= 300) {
+                return null;
+            }
+
+            $header = $response->getHeaders(false)['content-type'][0] ?? '';
+            $type = strtolower(trim(explode(';', $header, 2)[0]));
+
+            return 1 === preg_match('@^[\w!#$%&\'+.^`|~-]+/[\w!#$%&\'+.^`|~-]+$@D', $type) ? $type : null;
+        } catch (TransportExceptionInterface|\InvalidArgumentException) {
+            return null;
+        } finally {
+            $response?->cancel();
+        }
     }
 
-
-    private function readFileHandler(string $path)
+    private function createFileResponse(string $path, bool $absolute, string $disposition, ?string $name = null): BinaryFileResponse
     {
-        $fileName = substr($path, strrpos($path, '/') + 1, strlen($path));
-
-        $response = new Response();
-        $response->setStatusCode(Response::HTTP_OK);
-        $response->headers->set('Content-Type', mime_content_type($path));
-        $response->headers->set('Content-Disposition', 'inline;filename="'.$fileName.'"');
-        $response->setContent(file_get_contents($path));
+        $file = $this->resolveFile($path, $absolute);
+        $response = new BinaryFileResponse($file, headers: ['Cache-Control' => 'no-cache, private'], public: false);
+        $response->headers->set('Content-Disposition', self::makeDisposition($disposition, $name ?? basename($path)));
+        $response->headers->set('Content-Type', $response->getFile()->getMimeType() ?? 'application/octet-stream');
+        $response->headers->set('X-Content-Type-Options', 'nosniff');
 
         return $response;
     }
 
-    private function downloadFileHandler(string $path, ?string $newName = null)
+    private function resolveFile(string $path, bool $absolute): string
     {
-        if (null === $newName) {
-            $fileName = substr($path, strrpos($path, '/') + 1, strlen($path));
+        if (!self::isLocalPath($path) || $absolute !== Path::isAbsolute($path)) {
+            throw new FileNotFoundException($path);
+        }
+
+        if ($absolute) {
+            $file = @realpath($path);
         } else {
-            if (preg_match('/[^"]+\.[a-z|0-9]+$/i', $newName)) {
-                $fileName = $newName;
-            } else {
-                throw new \Exception(sprintf('Not valid File name: %s', $newName));
+            $root = @realpath($this->publicDir);
+            if (false === $root || !is_dir($root)) {
+                throw new FileNotFoundException($path);
+            }
+
+            $prefix = rtrim($root, \DIRECTORY_SEPARATOR) . \DIRECTORY_SEPARATOR;
+            $file = @realpath($prefix . $path);
+            if (false === $file || !str_starts_with($file, $prefix)) {
+                throw new FileNotFoundException($path);
             }
         }
 
-        $response = new Response();
-        $response->setStatusCode(Response::HTTP_OK);
-        $response->headers->set('Content-Type', 'application/force-download');
-        $response->headers->set('Content-Disposition', 'attachment;filename="'.$fileName.'"');
-        $response->setContent(file_get_contents($path));
+        if (false === $file || !is_file($file) || !is_readable($file)) {
+            throw new FileNotFoundException($path);
+        }
 
-        return $response;
+        return $file;
     }
 
-    private function getPath(string $path, bool $absolutePath): string
+    private static function makeDisposition(string $disposition, string $name): string
     {
-        $path = $absolutePath ? $path : $this->path.$path;
-
-        if (!file_exists($path) || !file_get_contents($path)) {
-            throw new \Exception(sprintf('File could not be loaded in: %s', $path));
+        if ('' === trim($name) || '.' === $name || '..' === $name
+            || 0 !== preg_match('~[\p{Cc}/\\\\]~u', $name)
+        ) {
+            throw new \InvalidArgumentException('The download filename must be a plain UTF-8 filename without path separators or control characters.');
         }
 
-        if (\in_array(substr($path, -1), ['/', '#'])) {
-            $path = substr($path, 0, -1);
+        $fallback = preg_replace('/[^\x20-\x7E]|%/u', '_', $name) ?? 'download';
+
+        return HeaderUtils::makeDisposition($disposition, $name, $fallback);
+    }
+
+    private static function isLocalPath(string $path): bool
+    {
+        return '' !== $path && !str_contains($path, "\0") && !str_contains($path, '://');
+    }
+
+    private static function isHttpUrl(string $url): bool
+    {
+        if (1 === preg_match('/[\x00-\x20\x7F\\\\]/', $url)) {
+            return false;
         }
 
-        return $path;
+        $parts = parse_url($url);
+
+        return false !== $parts
+            && \in_array(strtolower($parts['scheme'] ?? ''), ['http', 'https'], true)
+            && '' !== ($parts['host'] ?? '')
+            && !isset($parts['user']);
     }
 }
