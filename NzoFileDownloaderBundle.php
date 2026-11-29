@@ -20,18 +20,27 @@ use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigura
 use function Symfony\Component\DependencyInjection\Loader\Configurator\param;
 use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 
+use Symfony\Component\HttpClient\HttpClient;
 use Symfony\Component\HttpKernel\Bundle\AbstractBundle;
+use Symfony\Contracts\HttpClient\HttpClientInterface;
 
 class NzoFileDownloaderBundle extends AbstractBundle
 {
+    public function getPath(): string
+    {
+        return __DIR__;
+    }
+
     /**
      * @param array<string, mixed> $config
      */
     public function loadExtension(array $config, ContainerConfigurator $container, ContainerBuilder $builder): void
     {
         $services = $container->services();
+        $services->set('nzo_file_downloader.http_client', HttpClientInterface::class)
+            ->factory([HttpClient::class, 'create']);
         $services->set('nzo_file_downloader', FileDownloader::class)
-            ->args([param('kernel.project_dir'), service('http_client')->nullOnInvalid()]);
+            ->args([param('kernel.project_dir'), service('nzo_file_downloader.http_client')]);
         $services->alias(FileDownloader::class, 'nzo_file_downloader');
     }
 }

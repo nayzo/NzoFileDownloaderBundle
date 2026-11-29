@@ -16,9 +16,14 @@ namespace Nzo\FileDownloaderBundle\Tests\FileDownloader;
 use Nzo\FileDownloaderBundle\FileDownloader\FileDownloader;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Filesystem\Filesystem;
+use Symfony\Component\HttpClient\AsyncDecoratorTrait;
 use Symfony\Component\HttpClient\Exception\TransportException;
 use Symfony\Component\HttpClient\MockHttpClient;
+use Symfony\Component\HttpClient\Response\AsyncContext;
+use Symfony\Component\HttpClient\Response\AsyncResponse;
 use Symfony\Component\HttpClient\Response\MockResponse;
+use Symfony\Contracts\HttpClient\ChunkInterface;
+use Symfony\Contracts\HttpClient\HttpClientInterface;
 
 class RemoteDownloadTest extends TestCase
 {
@@ -99,6 +104,48 @@ class RemoteDownloadTest extends TestCase
         $this->assertFalse($downloader->downloadFileFromUrl(self::URL, $this->destination));
         $this->assertSame('previous report', file_get_contents($this->destination));
         $this->assertSame([], glob($this->directory . '/.nzo-download-*'));
+    }
+
+    /** @dataProvider failedDecoratedStreams */
+    public function testAFailedDecoratedStreamDoesNotPublishItsFile(\Closure $passthru): void
+    {
+        file_put_contents($this->destination, 'previous report');
+        $client = new class(new MockHttpClient(new MockResponse('partial contents')), $passthru) implements HttpClientInterface {
+            use AsyncDecoratorTrait;
+
+            public function __construct(HttpClientInterface $client, private readonly \Closure $passthru)
+            {
+                $this->client = $client;
+            }
+
+            public function request(string $method, string $url, array $options = []): AsyncResponse
+            {
+                return new AsyncResponse($this->client, $method, $url, $options, $this->passthru);
+            }
+        };
+        $downloader = new FileDownloader($this->directory, $client);
+
+        $this->assertFalse($downloader->downloadFileFromUrl(self::URL, $this->destination));
+        $this->assertSame('previous report', file_get_contents($this->destination));
+        $this->assertSame([], glob($this->directory . '/.nzo-download-*'));
+    }
+
+    public static function failedDecoratedStreams(): iterable
+    {
+        yield 'cancellation after a body chunk' => [static function (ChunkInterface $chunk, AsyncContext $context): \Generator {
+            yield $chunk;
+
+            if ('' !== $chunk->getContent()) {
+                yield $context->cancel();
+            }
+        }];
+        yield 'error recorded after the last chunk' => [static function (ChunkInterface $chunk, AsyncContext $context): \Generator {
+            yield $chunk;
+
+            if ($chunk->isLast()) {
+                $context->setInfo('error', 'Transfer failed during finalization.');
+            }
+        }];
     }
 
     public function testAWriteFailureDoesNotLeaveATemporaryFile(): void

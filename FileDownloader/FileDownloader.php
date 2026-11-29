@@ -103,24 +103,28 @@ class FileDownloader
                 return false;
             }
 
+            $completed = false;
             foreach ($client->stream($response) as $chunk) {
                 $content = $chunk->getContent();
                 if (\strlen($content) !== @fwrite($stream, $content)) {
                     return false;
                 }
 
-                if ($chunk->isLast()) {
-                    if (!@fflush($stream) || !@fclose($stream) || !@rename($temporaryFile, $fullDistPathWithFileName)) {
-                        return false;
-                    }
-
-                    $temporaryFile = null;
-
-                    return true;
-                }
+                $completed = $chunk->isLast();
             }
 
-            return false;
+            // A decorator can yield a last chunk when canceling or report an error after it.
+            if (!$completed || $response->getInfo('canceled') || null !== $response->getInfo('error')) {
+                return false;
+            }
+
+            if (!@fflush($stream) || !@fclose($stream) || !@rename($temporaryFile, $fullDistPathWithFileName)) {
+                return false;
+            }
+
+            $temporaryFile = null;
+
+            return true;
         } catch (TransportExceptionInterface|\InvalidArgumentException) {
             return false;
         } finally {
@@ -198,7 +202,7 @@ class FileDownloader
     private function createFileResponse(string $path, bool $absolute, string $disposition, ?string $name = null): BinaryFileResponse
     {
         $file = $this->resolveFile($path, $absolute);
-        $response = new BinaryFileResponse($file, public: false);
+        $response = new BinaryFileResponse($file, headers: ['Cache-Control' => 'no-cache, private'], public: false);
         $response->headers->set('Content-Disposition', self::makeDisposition($disposition, $name ?? basename($path)));
         $response->headers->set('Content-Type', $response->getFile()->getMimeType() ?? 'application/octet-stream');
         $response->headers->set('X-Content-Type-Options', 'nosniff');

@@ -42,33 +42,26 @@ Configuration
 
 The bundle has no configuration options of its own. Autowire `Nzo\FileDownloaderBundle\FileDownloader\FileDownloader`, or reference `@nzo_file_downloader` in your service definitions. Relative paths are resolved under `%kernel.project_dir%/public`.
 
-Remote requests use the application's `http_client` service, or a default Symfony HttpClient if that service is disabled. To set a timeout, use the standard Symfony configuration:
+Remote requests use a dedicated Symfony HttpClient. They do not inherit the headers or other defaults of the application's `http_client` service. To set limits for remote transfers, supply a dedicated client configured with `timeout` (maximum idle time) and `max_duration` (maximum total time) as the optional second constructor argument to `FileDownloader`.
 
-```yaml
-# config/packages/framework.yaml
-framework:
-    http_client:
-        default_options:
-            timeout: 15       # Maximum idle time, in seconds
-            max_duration: 60  # Maximum total duration, in seconds
-```
-
-These defaults apply to the application's other HTTP requests too. `ext-fileinfo` is required to detect local file types. `ext-curl` is optional.
+`ext-fileinfo` is required to detect local file types. `ext-curl` is optional.
 
 Usage
 -----
 
 ### Download a file from `public/`
 
-The example serves `public/reports/annual.txt` under a friendlier name. Omit the second argument to keep the original filename.
+The example serves `public/reports/annual.txt` under a friendlier name. Omit the second argument to keep the original filename. Register the controller as an autowired, autoconfigured service so Symfony can inject the downloader.
 
 ```php
 use Nzo\FileDownloaderBundle\FileDownloader\FileDownloader;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\File\Exception\FileNotFoundException;
+use Symfony\Component\HttpKernel\Attribute\AsController;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\Routing\Attribute\Route;
 
+#[AsController]
 class ReportController
 {
     public function __construct(private readonly FileDownloader $downloader)
@@ -88,6 +81,15 @@ class ReportController
 ```
 
 For a file outside `public/`, use `downloadFileFromAbsolutePath()` with a trusted path, for example `/srv/reports/annual.txt`. These methods return a Symfony `BinaryFileResponse`, which streams the file and handles range requests when Symfony prepares the response.
+
+Local file responses use `Cache-Control: no-cache, private` by default. This allows private caches to store a copy, but requires revalidation before reuse. For sensitive documents, add `no-store` to the response before returning it:
+
+```php
+$response = $this->downloader->downloadFileFromAbsolutePath($trustedPath);
+$response->headers->addCacheControlDirective('no-store');
+
+return $response;
+```
 
 ### Display a local file inline
 
@@ -129,7 +131,7 @@ $saved = $this->downloader->downloadFileFromUrl(
 );
 ```
 
-The method streams an HTTP 200 response into a temporary file next to the destination. It returns `true` after replacing the destination, including for an empty file. On a request or write failure, it returns `false` and leaves any existing destination untouched. Redirects are not followed.
+The method streams an HTTP 200 response into a temporary file next to the destination. It returns `true` after a complete transfer replaces the destination, including for an empty file. On cancellation or a request or write failure, it returns `false` and leaves any existing destination untouched. Redirects are not followed.
 
 ### Identify a remote file
 

@@ -16,9 +16,11 @@ namespace Nzo\FileDownloaderBundle\Tests\Functional\Fixtures;
 use Nzo\FileDownloaderBundle\FileDownloader\FileDownloader;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\File\Exception\FileNotFoundException;
+use Symfony\Component\HttpKernel\Attribute\AsController;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\Routing\Attribute\Route;
 
+#[AsController]
 class ReportController
 {
     public function __construct(private readonly FileDownloader $downloader)

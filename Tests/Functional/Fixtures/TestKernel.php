@@ -18,11 +18,7 @@ use Psr\Log\NullLogger;
 use Symfony\Bundle\FrameworkBundle\FrameworkBundle;
 use Symfony\Bundle\FrameworkBundle\Kernel\MicroKernelTrait;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
-
-use function Symfony\Component\DependencyInjection\Loader\Configurator\inline_service;
-
 use Symfony\Component\HttpClient\MockHttpClient;
-use Symfony\Component\HttpClient\Response\MockResponse;
 use Symfony\Component\HttpKernel\Kernel;
 use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
 
@@ -56,9 +52,9 @@ class TestKernel extends Kernel
 
         $services = $container->services();
         $services->set('logger', NullLogger::class);
-        $services->set(ReportController::class)->autowire()->tag('controller.service_arguments');
-        $services->set('http_client', MockHttpClient::class)
-            ->args([inline_service(MockResponse::class)->args(['remote report'])]);
+        $services->set(ReportController::class)->autowire()->autoconfigure();
+        $services->set('http_client', MockHttpClient::class);
+        $services->alias('test.nzo_file_downloader.http_client', 'nzo_file_downloader.http_client')->public();
     }
 
     protected function configureRoutes(RoutingConfigurator $routes): void

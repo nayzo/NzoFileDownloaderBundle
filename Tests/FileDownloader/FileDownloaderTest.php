@@ -44,6 +44,7 @@ class FileDownloaderTest extends TestCase
         $this->assertFalse($response->getContent());
         $this->assertSame('inline; filename=guide.txt', $response->headers->get('Content-Disposition'));
         $this->assertSame('text/plain', $response->headers->get('Content-Type'));
+        $this->assertSame('no-cache, private', $response->headers->get('Cache-Control'));
         $this->assertSame('nosniff', $response->headers->get('X-Content-Type-Options'));
         $this->expectOutputString('Text of the guide');
         $response->sendContent();
@@ -58,7 +59,7 @@ class FileDownloaderTest extends TestCase
         $this->assertSame($path, $inline->getFile()->getRealPath());
         $this->assertSame('inline; filename=records.txt', $inline->headers->get('Content-Disposition'));
         $this->assertSame('attachment; filename="record export"', $attachment->headers->get('Content-Disposition'));
-        $this->assertFalse($attachment->headers->hasCacheControlDirective('public'));
+        $this->assertSame('no-cache, private', $attachment->headers->get('Cache-Control'));
     }
 
     /** @dataProvider smallFiles */

@@ -18,6 +18,8 @@ If you cannot meet these requirements, stay on version 4: `composer require nzo/
 
 Local responses use the detected media type, or `application/octet-stream` when it is unknown, instead of `application/force-download`. The `Content-Disposition` header controls whether the file is an attachment. Update tests that depend on the old header formatting: Symfony can omit unnecessary quotes and adds `filename*` when needed for UTF-8.
 
+Local responses now include `Last-Modified` and retain the `Cache-Control: no-cache, private` default from version 4. Add `no-store` to the response for sensitive documents that private caches should not store.
+
 2. Review paths and filenames
 -----------------------------
 
@@ -34,8 +36,9 @@ Local responses use the detected media type, or `application/octet-stream` when 
 4. Check remote URLs and destinations
 -------------------------------------
 
-- Remote methods use Symfony HttpClient. The URL must be HTTP or HTTPS without credentials in the URL. Pass credentials in the request headers, using a trusted HTTPS URL. Redirects are not followed. If a configured source redirects, update it to the trusted final URL.
-- Both download methods require an absolute local destination under an existing directory and an HTTP 200 response. They no longer write error bodies or truncate an existing file when a transfer fails. Empty HTTP 200 bodies are valid.
+- Remote methods use a dedicated Symfony HttpClient. They do not inherit application-wide defaults such as `Authorization` or `Cookie` headers. Configure a separate client and pass it to the optional constructor argument if you need custom transport settings.
+- The URL must be HTTP or HTTPS without credentials in the URL. Pass credentials in the request headers, using a trusted HTTPS URL. Redirects are not followed. If a configured source redirects, update it to the trusted final URL.
+- Both download methods require an absolute local destination under an existing directory and an HTTP 200 response. They no longer write error bodies or truncate an existing file when a transfer fails or is canceled. Empty HTTP 200 bodies are valid.
 - A successful download replaces the destination with a new file. Its permissions come from the temporary file, typically `0600` on Unix, rather than from the previous destination. Set permissions explicitly after the download if other users or services need to read it.
 - `downloadFileFromUrlWithCurl()` remains available for existing callers. It delegates to `downloadFileFromUrl()` and no longer forces a specific transport.
 - The fourth argument to `downloadFileFromUrl()`, `$customUser`, now sets the full `User-Agent`. If omitted or empty, the HTTP client supplies its default instead of a Firefox impersonation string.
